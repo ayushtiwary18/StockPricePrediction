@@ -1,18 +1,22 @@
 """Central configuration for market presets, features, and model defaults."""
 
 from dataclasses import dataclass
-from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-ARTIFACTS_DIR = BASE_DIR / "artifacts"
-MODELS_DIR = BASE_DIR / "models"
-LEGACY_KERAS_MODEL = MODELS_DIR / "legacy_lstm.keras"
-
-MARKET_PRESETS: dict[str, list[str]] = {
-    "US Mega-Cap Tech": ["AAPL", "MSFT", "GOOG", "NVDA", "AMZN", "META", "TSLA", "NFLX"],
-    "India (NSE Blue-Chips)": ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ICICIBANK.NS", "TATAMOTORS.NS"],
-    "Global ETFs & Indices": ["SPY", "QQQ", "DIA", "IWM", "GLD", "^NSEI", "^GSPC"],
-    "Crypto & Fintech": ["BTC-USD", "ETH-USD", "COIN", "SQ", "PYPL"],
+POPULAR_STOCKS: dict[str, str] = {
+    "Apple (AAPL)": "AAPL",
+    "Google (GOOG)": "GOOG",
+    "Microsoft (MSFT)": "MSFT",
+    "NVIDIA (NVDA)": "NVDA",
+    "Tesla (TSLA)": "TSLA",
+    "Amazon (AMZN)": "AMZN",
+    "Meta (META)": "META",
+    "Netflix (NFLX)": "NFLX",
+    "Reliance Industries (RELIANCE.NS)": "RELIANCE.NS",
+    "TCS (TCS.NS)": "TCS.NS",
+    "Infosys (INFY.NS)": "INFY.NS",
+    "HDFC Bank (HDFCBANK.NS)": "HDFCBANK.NS",
+    "S&P 500 ETF (SPY)": "SPY",
+    "Bitcoin (BTC-USD)": "BTC-USD",
 }
 
 CURRENCY_SYMBOLS: dict[str, str] = {
@@ -31,7 +35,6 @@ MODEL_OPTIONS: list[str] = [
     "Hybrid Ensemble (LSTM + LightGBM)",
     "LightGBM Multi-Horizon",
     "PyTorch Sequence LSTM",
-    "Legacy Pretrained Keras LSTM",
 ]
 
 

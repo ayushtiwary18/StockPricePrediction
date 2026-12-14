@@ -121,3 +121,87 @@ def generate_signal_report(
         trend_regime=trend_regime,
         drivers=drivers,
     )
+
+
+@dataclass(frozen=True)
+class ConsumerForecastSummary:
+    """Plain-English summary designed for everyday users with zero technical jargon."""
+
+    outlook_label: str  # "Likely to Rise" | "Likely Steady" | "Likely to Dip"
+    sentiment: str  # "bullish" | "neutral" | "bearish"
+    confidence_label: str  # "High" | "Moderate" | "Cautious"
+    expected_return_pct: float
+    headline: str
+    reasons: list[str]
+
+
+def generate_consumer_summary(
+    feat_df: pd.DataFrame,
+    forecast_prices: np.ndarray,
+    current_price: float,
+    directional_accuracy: float,
+) -> ConsumerForecastSummary:
+    """Translate model outputs and price behavior into everyday language."""
+    latest = feat_df.iloc[-1]
+    horizon_days = len(forecast_prices)
+    target_price = float(forecast_prices[-1])
+    expected_return_pct = ((target_price / current_price) - 1.0) * 100.0
+
+    sma20 = float(latest.get("sma_20", current_price))
+    sma50 = float(latest.get("sma_50", current_price))
+    rsi = float(latest.get("rsi_14", 50.0))
+    vol_20 = float(latest.get("volatility_20", 0.20)) * 100.0
+    vol_ratio = float(latest.get("volume_ratio_20", 1.0))
+
+    if expected_return_pct >= 1.2:
+        outlook_label = "Likely to Rise"
+        sentiment = "bullish"
+        headline = f"The stock is projected to climb roughly {expected_return_pct:+.1f}% over the next {horizon_days} market days."
+    elif expected_return_pct <= -1.2:
+        outlook_label = "Likely to Dip"
+        sentiment = "bearish"
+        headline = f"The stock is projected to slip roughly {expected_return_pct:+.1f}% over the next {horizon_days} market days."
+    else:
+        outlook_label = "Likely Steady"
+        sentiment = "neutral"
+        headline = f"The stock is projected to stay fairly steady ({expected_return_pct:+.1f}%) over the next {horizon_days} market days."
+
+    if directional_accuracy >= 56.0 and vol_20 < 30.0:
+        confidence_label = "High"
+    elif directional_accuracy >= 50.0 and vol_20 < 45.0:
+        confidence_label = "Moderate"
+    else:
+        confidence_label = "Cautious"
+
+    reasons: list[str] = []
+
+    if current_price > sma20 and current_price > sma50:
+        reasons.append("The stock has been trending steadily upward over both recent weeks and the last couple of months.")
+    elif current_price < sma20 and current_price < sma50:
+        reasons.append("The stock has been drifting downward recently compared to its past 1–2 month average.")
+    else:
+        reasons.append("Prices have been moving sideways recently without a strong upward or downward streak.")
+
+    if rsi > 70.0:
+        reasons.append("After a fast recent run-up, the stock looks a bit heated and could pause or cool off.")
+    elif rsi < 30.0:
+        reasons.append("After a sharp recent drop, the stock looks oversold and may be due for a bounce.")
+    else:
+        reasons.append("Recent buying and selling pressure looks balanced, with no extreme spikes.")
+
+    if vol_20 >= 38.0:
+        reasons.append("Daily price swings have been wider than usual lately, so the expected price range is broader.")
+    elif vol_20 <= 20.0:
+        reasons.append("Daily price movements have been relatively calm, keeping the expected range tighter.")
+
+    if vol_ratio >= 1.3:
+        reasons.append("More shares than usual are trading hands right now, showing strong market attention.")
+
+    return ConsumerForecastSummary(
+        outlook_label=outlook_label,
+        sentiment=sentiment,
+        confidence_label=confidence_label,
+        expected_return_pct=expected_return_pct,
+        headline=headline,
+        reasons=reasons,
+    )

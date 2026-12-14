@@ -1,11 +1,8 @@
-"""Multi-model forecasting engine (LightGBM, PyTorch LSTM, Hybrid Ensemble, Legacy Keras)."""
+"""Multi-model forecasting engine (LightGBM, PyTorch LSTM, Hybrid Ensemble)."""
 
 from __future__ import annotations
 
-import os
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -14,10 +11,8 @@ import torch
 import torch.nn as nn
 from lightgbm import LGBMRegressor
 from sklearn.multioutput import MultiOutputRegressor
-from sklearn.preprocessing import MinMaxScaler
 from torch.utils.data import DataLoader, TensorDataset
 
-from src.config import LEGACY_KERAS_MODEL
 from src.features import SupervisedSplit
 
 
@@ -234,92 +229,6 @@ def _build_logret_forecast_bundle(
     )
 
 
-def _run_legacy_keras_model(
-    df: pd.DataFrame,
-    horizon: int,
-    train_ratio: float,
-    model_path: Path = LEGACY_KERAS_MODEL,
-) -> ForecastBundle:
-    """Run the original pretrained Keras LSTM safely via Torch backend without test-set scaler leakage."""
-    if not model_path.exists():
-        raise FileNotFoundError(f"Legacy Keras model not found at {model_path}")
-
-    os.environ.setdefault("KERAS_BACKEND", "torch")
-    os.environ.setdefault("KERAS_HOME", str(Path(tempfile.gettempdir()) / "keras_home"))
-    import keras  # Local import after backend env configuration
-
-    model = keras.models.load_model(str(model_path), compile=False)
-
-    close_vals = df["Close"].to_numpy(dtype=np.float64).reshape(-1, 1)
-    dates = df.index
-    split_idx = int(len(close_vals) * train_ratio)
-    if split_idx < 105 or (len(close_vals) - split_idx) < 10:
-        raise ValueError("Legacy 100-day Keras model requires at least 150+ rows for train/test evaluation.")
-
-    # Fit scaler strictly on training split (fixes original data-leakage bug)
-    scaler = MinMaxScaler(feature_range=(0, 1))
-    scaler.fit(close_vals[:split_idx])
-    scaled_all = scaler.transform(close_vals).ravel()
-
-    # Build 100-day windows for test predictions: anchor t predicts t+1
-    x_test, anchor_prices, actual_next, test_dates_list = [], [], [], []
-    for t in range(split_idx - 1, len(scaled_all) - 1):
-        if t < 99:
-            continue
-        x_test.append(scaled_all[t - 99 : t + 1])
-        anchor_prices.append(float(close_vals[t, 0]))
-        actual_next.append(float(close_vals[t + 1, 0]))
-        test_dates_list.append(dates[t])
-
-    x_arr = np.asarray(x_test, dtype=np.float32)[..., np.newaxis]
-    pred_scaled = model.predict(x_arr, verbose=0)
-    pred_next = scaler.inverse_transform(pred_scaled).ravel()
-    anchor_arr = np.asarray(anchor_prices, dtype=np.float64)
-    actual_arr = np.asarray(actual_next, dtype=np.float64)
-
-    # Recursive multi-step forecast from latest 100 days
-    window = list(scaled_all[-100:])
-    future_scaled = []
-    for _ in range(horizon):
-        x_in = np.asarray(window[-100:], dtype=np.float32).reshape(1, 100, 1)
-        val = float(model.predict(x_in, verbose=0)[0][0])
-        future_scaled.append(val)
-        window.append(val)
-
-    future_prices = scaler.inverse_transform(np.asarray(future_scaled).reshape(-1, 1)).ravel()
-    last_close = float(close_vals[-1, 0])
-    last_date = pd.Timestamp(dates[-1])
-
-    # Residual log-return sigma for confidence intervals
-    log_err = np.log(np.maximum(actual_arr, 1e-6) / np.maximum(pred_next, 1e-6))
-    base_sigma = max(float(np.std(log_err, ddof=1)) if len(log_err) > 2 else 0.02, 0.01)
-    sigma_h = base_sigma * np.sqrt(np.arange(1, horizon + 1))
-
-    ci_80_low = future_prices * np.exp(-1.2816 * sigma_h)
-    ci_80_high = future_prices * np.exp(1.2816 * sigma_h)
-    ci_95_low = future_prices * np.exp(-1.9600 * sigma_h)
-    ci_95_high = future_prices * np.exp(1.9600 * sigma_h)
-    future_dates = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=horizon)
-
-    return ForecastBundle(
-        model_name="Legacy Pretrained Keras LSTM",
-        test_dates=pd.DatetimeIndex(test_dates_list),
-        test_anchor_prices=anchor_arr,
-        test_actual_next_prices=actual_arr,
-        test_pred_next_prices=pred_next,
-        future_dates=future_dates,
-        future_prices=future_prices,
-        ci_80_low=ci_80_low,
-        ci_80_high=ci_80_high,
-        ci_95_low=ci_95_low,
-        ci_95_high=ci_95_high,
-        notes=(
-            f"Pretrained GOOG univariate Close model ({last_close:.2f} latest close) evaluated with "
-            "leakage-free train-only MinMaxScaler."
-        ),
-    )
-
-
 def run_forecast_pipeline(
     model_choice: str,
     df: pd.DataFrame,
@@ -327,6 +236,7 @@ def run_forecast_pipeline(
     train_ratio: float = 0.8,
 ) -> ForecastBundle:
     """Execute the selected forecasting model and return standardized predictions."""
+    _ = (df, train_ratio)
     if model_choice == "LightGBM Multi-Horizon":
         test_lr, future_lr, imp_df = _train_lightgbm(split)
         return _build_logret_forecast_bundle(
@@ -367,8 +277,5 @@ def run_forecast_pipeline(
             loss_history=loss_hist,
             notes=f"Calibrated blend ({w_lgb:.0%} LightGBM + {w_lstm:.0%} PyTorch LSTM) on stationary features.",
         )
-
-    if model_choice == "Legacy Pretrained Keras LSTM":
-        return _run_legacy_keras_model(df=df, horizon=split.horizon, train_ratio=train_ratio)
 
     raise ValueError(f"Unsupported model choice: {model_choice}")

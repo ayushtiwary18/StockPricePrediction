@@ -376,3 +376,240 @@ def build_feature_importance_chart(imp_df: pd.DataFrame) -> go.Figure:
     )
     fig.update_xaxes(showgrid=True, gridcolor="rgba(255,255,255,0.05)")
     return fig
+
+
+def build_simple_forecast_chart(
+    df: pd.DataFrame,
+    bundle: ForecastBundle,
+    currency_symbol: str,
+    history_days: int = 120,
+    chart_style: str = "Smooth Line",
+    show_trend_line: bool = True,
+) -> go.Figure:
+    """Create a zoomed, rich consumer price-and-forecast chart with trading activity."""
+    recent = df.tail(history_days).copy()
+    last_date = recent.index[-1]
+    last_close = float(recent["Close"].iloc[-1])
+    target_price = float(bundle.future_prices[-1])
+    target_pct = ((target_price / last_close) - 1.0) * 100.0
+
+    is_up = target_price >= last_close
+    forecast_color = "#10B981" if is_up else "#F43F5E"
+    band_fill = "rgba(16, 185, 129, 0.18)" if is_up else "rgba(244, 63, 94, 0.18)"
+
+    # Tight vertical bounds so price movement fills the chart instead of flattening near y=0
+    hist_low = float(recent["Low"].min() if chart_style == "Detailed Candles" else recent["Close"].min())
+    hist_high = float(recent["High"].max() if chart_style == "Detailed Candles" else recent["Close"].max())
+    all_low = min(hist_low, float(bundle.ci_80_low.min()))
+    all_high = max(hist_high, float(bundle.ci_80_high.max()))
+    span = max(all_high - all_low, last_close * 0.04)
+    y_min = max(0.0, all_low - span * 0.12)
+    y_max = all_high + span * 0.14
+
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.05,
+        row_heights=[0.78, 0.22],
+    )
+
+    if chart_style == "Detailed Candles":
+        fig.add_trace(
+            go.Candlestick(
+                x=recent.index,
+                open=recent["Open"],
+                high=recent["High"],
+                low=recent["Low"],
+                close=recent["Close"],
+                name="Daily Price",
+                increasing_line_color="#10B981",
+                decreasing_line_color="#F43F5E",
+            ),
+            row=1,
+            col=1,
+        )
+    else:
+        # Baseline at y_min keeps area fill bounded to the zoomed chart window
+        fig.add_trace(
+            go.Scatter(
+                x=recent.index,
+                y=[y_min] * len(recent),
+                mode="lines",
+                line=dict(width=0),
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=recent.index,
+                y=recent["Close"],
+                name="Past Price",
+                mode="lines",
+                line=dict(color="#38BDF8", width=2.8),
+                fill="tonexty",
+                fillcolor="rgba(56, 189, 248, 0.14)",
+                hovertemplate=f"%{{x|%b %d, %Y}}<br>Price: {currency_symbol}%{{y:,.2f}}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+
+    if show_trend_line and len(df) >= 20:
+        avg_20 = df["Close"].rolling(20).mean().reindex(recent.index)
+        fig.add_trace(
+            go.Scatter(
+                x=recent.index,
+                y=avg_20,
+                name="1-Month Average",
+                mode="lines",
+                line=dict(color="#F59E0B", width=1.6, dash="dot"),
+                hovertemplate=f"%{{x|%b %d, %Y}}<br>1M Avg: {currency_symbol}%{{y:,.2f}}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+
+    cone_x = [last_date, *list(bundle.future_dates)]
+    f_mid = [last_close, *list(bundle.future_prices)]
+    f_hi = [last_close, *list(bundle.ci_80_high)]
+    f_lo = [last_close, *list(bundle.ci_80_low)]
+
+    # Likely range band (80% interval)
+    fig.add_trace(
+        go.Scatter(
+            x=cone_x + cone_x[::-1],
+            y=f_hi + f_lo[::-1],
+            fill="toself",
+            fillcolor=band_fill,
+            line=dict(color="rgba(0,0,0,0)"),
+            name="Likely Price Range",
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=1,
+    )
+
+    # Forecast trajectory
+    fig.add_trace(
+        go.Scatter(
+            x=cone_x,
+            y=f_mid,
+            name="Estimated Price",
+            mode="lines+markers",
+            line=dict(color=forecast_color, width=3.0, dash="dash"),
+            marker=dict(size=7, color=forecast_color, line=dict(color="#0B1120", width=1)),
+            hovertemplate=f"%{{x|%b %d, %Y}}<br>Estimate: {currency_symbol}%{{y:,.2f}}<extra></extra>",
+        ),
+        row=1,
+        col=1,
+    )
+
+    # Current price reference line & end target callout
+    fig.add_hline(
+        y=last_close,
+        line_dash="dot",
+        line_color="rgba(148, 163, 184, 0.55)",
+        annotation_text=f"Today: {currency_symbol}{last_close:,.2f}",
+        annotation_position="top left",
+        annotation_font=dict(color="#CBD5E1", size=11),
+        row=1,
+        col=1,
+    )
+    fig.add_annotation(
+        x=bundle.future_dates[-1],
+        y=target_price,
+        text=f"Est: {currency_symbol}{target_price:,.2f} ({target_pct:+.1f}%)",
+        showarrow=True,
+        arrowhead=2,
+        arrowcolor=forecast_color,
+        ax=-15,
+        ay=-32 if is_up else 32,
+        bgcolor="rgba(17, 24, 39, 0.9)",
+        bordercolor=forecast_color,
+        borderwidth=1,
+        font=dict(color="#F9FAFB", size=11),
+        row=1,
+        col=1,
+    )
+
+    # Bottom trading activity (volume) bars
+    vol_colors = [
+        "rgba(16, 185, 129, 0.50)" if c >= o else "rgba(244, 63, 94, 0.50)"
+        for o, c in zip(recent["Open"], recent["Close"])
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=recent.index,
+            y=recent["Volume"],
+            name="Trading Activity",
+            marker_color=vol_colors,
+            showlegend=False,
+            hovertemplate="%{x|%b %d, %Y}<br>Volume: %{y:,.0f}<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+
+    fig.update_layout(
+        **_THEME_LAYOUT,
+        height=500,
+        xaxis_rangeslider_visible=False,
+        yaxis_title=f"Price ({currency_symbol.strip()})",
+        yaxis_range=[y_min, y_max],
+        yaxis2_title="Activity",
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)", row=1, col=1)
+    fig.update_yaxes(showgrid=False, row=2, col=1)
+    return fig
+
+
+def build_recent_accuracy_chart(
+    bundle: ForecastBundle,
+    currency_symbol: str,
+    days: int = 45,
+) -> go.Figure:
+    """Plot recent actual prices vs. what the AI estimated a day ahead."""
+    dates = (bundle.test_dates + pd.Timedelta(days=1))[-days:]
+    actual = bundle.test_actual_next_prices[-days:]
+    pred = bundle.test_pred_next_prices[-days:]
+
+    low = float(min(actual.min(), pred.min()))
+    high = float(max(actual.max(), pred.max()))
+    pad = max((high - low) * 0.14, low * 0.02)
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=dates,
+            y=actual,
+            name="Actual Price",
+            mode="lines",
+            line=dict(color="#38BDF8", width=2.4),
+            hovertemplate=f"%{{x|%b %d, %Y}}<br>Actual: {currency_symbol}%{{y:,.2f}}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=dates,
+            y=pred,
+            name="Past AI Estimate",
+            mode="lines",
+            line=dict(color="#C084FC", width=2.2, dash="dash"),
+            hovertemplate=f"%{{x|%b %d, %Y}}<br>Estimated: {currency_symbol}%{{y:,.2f}}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        **_THEME_LAYOUT,
+        height=310,
+        title=f"Recent Track Record (Last {len(dates)} Market Days)",
+        yaxis_title=f"Price ({currency_symbol.strip()})",
+        yaxis_range=[max(0.0, low - pad), high + pad],
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
+    return fig

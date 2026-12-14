@@ -45,9 +45,10 @@ def _flatten_ohlcv_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 def load_market_data(
     symbol: str,
-    start_date: date | datetime | str,
-    end_date: date | datetime | str,
+    start_date: Optional[date | datetime | str] = None,
+    end_date: Optional[date | datetime | str] = None,
     min_rows: int = DEFAULT_FEATURE_CONFIG.min_history_rows,
+    period: Optional[str] = None,
 ) -> pd.DataFrame:
     """Download and validate daily OHLCV market data for a ticker.
 
@@ -58,37 +59,67 @@ def load_market_data(
     if not clean_symbol:
         raise ValueError("Please enter a valid ticker symbol (e.g., AAPL, NVDA, INFY.NS).")
 
-    start_ts = pd.Timestamp(start_date)
-    end_ts = pd.Timestamp(end_date)
-    if start_ts >= end_ts:
-        raise ValueError("Start date must be earlier than end date.")
-
-    # yfinance end parameter is exclusive; add 1 day so selected end date is included.
-    dl_end = (end_ts + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    dl_start = start_ts.strftime("%Y-%m-%d")
-
-    df = yf.download(
-        clean_symbol,
-        start=dl_start,
-        end=dl_end,
-        interval="1d",
-        auto_adjust=True,
-        progress=False,
-        multi_level_index=False,
-    )
-
-    # Fallback to Ticker.history if yf.download experiences a transient session/crumb failure
-    if df is None or df.empty:
+    if period is not None:
         df = yf.Ticker(clean_symbol).history(
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+        )
+        if df is None or df.empty:
+            df = yf.download(
+                clean_symbol,
+                period=period,
+                interval="1d",
+                auto_adjust=True,
+                progress=False,
+                multi_level_index=False,
+            )
+        range_desc = f"period='{period}'"
+    else:
+        if start_date is None or end_date is None:
+            raise ValueError("Provide either period or both start_date and end_date.")
+        start_ts = pd.Timestamp(start_date)
+        end_ts = pd.Timestamp(end_date)
+        if start_ts >= end_ts:
+            raise ValueError("Start date must be earlier than end date.")
+
+        # yfinance end parameter is exclusive; add 1 day so selected end date is included.
+        dl_end = (end_ts + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        dl_start = start_ts.strftime("%Y-%m-%d")
+        range_desc = f"between {dl_start} and {end_ts.strftime('%Y-%m-%d')}"
+
+        df = yf.download(
+            clean_symbol,
             start=dl_start,
             end=dl_end,
             interval="1d",
             auto_adjust=True,
+            progress=False,
+            multi_level_index=False,
         )
+
+        # Fallback to Ticker.history if yf.download experiences a transient session/crumb failure
+        if df is None or df.empty:
+            df = yf.Ticker(clean_symbol).history(
+                start=dl_start,
+                end=dl_end,
+                interval="1d",
+                auto_adjust=True,
+            )
+
+        # Final fallback using server-relative period when date bounds hit Yahoo clock drift
+        if df is None or df.empty:
+            hist = yf.Ticker(clean_symbol).history(period="5y", interval="1d", auto_adjust=True)
+            if hist is not None and not hist.empty:
+                hist_idx = pd.to_datetime(hist.index)
+                if getattr(hist_idx, "tz", None) is not None:
+                    hist_idx = hist_idx.tz_localize(None)
+                hist.index = hist_idx
+                df = hist.loc[(hist.index >= start_ts) & (hist.index <= end_ts)]
 
     if df is None or df.empty:
         raise ValueError(
-            f"No market data returned for '{clean_symbol}' between {dl_start} and {end_ts.strftime('%Y-%m-%d')}. "
+            f"No market data returned for '{clean_symbol}' ({range_desc}). "
             "Check the ticker symbol (use suffixes like .NS for NSE stocks) or widen the date range."
         )
 

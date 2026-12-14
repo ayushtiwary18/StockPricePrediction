@@ -11,15 +11,16 @@ from src.charts import (
     build_backtest_chart,
     build_feature_importance_chart,
     build_price_forecast_chart,
+    build_recent_accuracy_chart,
+    build_simple_forecast_chart,
     build_technical_chart,
     build_validation_chart,
 )
-from src.config import LEGACY_KERAS_MODEL
 from src.data_loader import _flatten_ohlcv_columns, get_currency_symbol
 from src.evaluation import compute_regression_metrics, run_trading_backtest
 from src.features import MODEL_FEATURE_COLUMNS, build_supervised_dataset, compute_technical_indicators
 from src.models import run_forecast_pipeline
-from src.signals import generate_signal_report
+from src.signals import generate_consumer_summary, generate_signal_report
 
 
 def _make_synthetic_ohlcv(n_days: int = 360, seed: int = 42) -> pd.DataFrame:
@@ -156,23 +157,25 @@ class TestEndToEndForecasting(unittest.TestCase):
         self.assertLessEqual(signal.conviction_score, 95)
         self.assertGreater(len(signal.drivers), 0)
 
-        # Verify all Plotly figure builders succeed
+        # Verify all Plotly figure builders and consumer summary succeed
+        summary = generate_consumer_summary(
+            self.feat_df,
+            bundle.future_prices,
+            self.split.last_close,
+            metrics.directional_accuracy,
+        )
+        self.assertIn(summary.outlook_label, {"Likely to Rise", "Likely Steady", "Likely to Dip"})
+        self.assertGreater(len(summary.reasons), 0)
+        self.assertIsNotNone(build_simple_forecast_chart(self.df, bundle, "$"))
+        self.assertIsNotNone(
+            build_simple_forecast_chart(self.df, bundle, "$", chart_style="Detailed Candles")
+        )
+        self.assertIsNotNone(build_recent_accuracy_chart(bundle, "$"))
         self.assertIsNotNone(build_price_forecast_chart(self.feat_df, bundle, "$"))
         self.assertIsNotNone(build_validation_chart(bundle, "$"))
         self.assertIsNotNone(build_technical_chart(self.feat_df))
         self.assertIsNotNone(build_backtest_chart(backtest))
         self.assertIsNotNone(build_feature_importance_chart(bundle.feature_importance))
-
-    def test_legacy_keras_adapter_if_present(self) -> None:
-        if not LEGACY_KERAS_MODEL.exists():
-            self.skipTest("Legacy Keras model file not present.")
-        bundle = run_forecast_pipeline(
-            "Legacy Pretrained Keras LSTM",
-            df=self.df,
-            split=self.split,
-            train_ratio=0.8,
-        )
-        self._assert_bundle_valid(bundle)
 
 
 if __name__ == "__main__":
